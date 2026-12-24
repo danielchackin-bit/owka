@@ -8,5 +8,5 @@
   "delay": 1.0,
   "chat_delay": 2.0,
   "confirmed": true,
-  "running": false
+  "running": true
 }
