@@ -9,12 +9,13 @@ GH_REPO = os.getenv("GH_REPO")
 GH_BRANCH = os.getenv("GH_BRANCH", "main")
 
 DEFAULT = {
-    "excluded": [],         # список строк, как ввёл юзер
-    "excluded_ids": [],     # числовые id для быстрого фильтра
+    "excluded": [],          # список как вводил юзер (строки)
+    "excluded_ids": [],      # числовые id, которые уже удалось распознать
+    "per_chat": {},          # {"t.me/chat": 1000}
     "text": "",
-    "count": 1,             # сколько сообщений в каждый чат
-    "delay": 1.0,           # пауза между сообщениями (сек)
-    "chat_delay": 2.0,      # пауза между чатами (сек)
+    "count": 1,
+    "delay": 1.0,
+    "chat_delay": 2.0,
     "confirmed": False,
     "running": False,
 }
