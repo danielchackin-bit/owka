@@ -48,29 +48,39 @@ async def qr_login_flow(uid, on_qr_bytes, on_success, on_error):
             return
 
 
-async def resolve_excluded(uid: int, values: list) -> list:
+async def resolve_single(uid: int, value: str):
+    """Возвращает числовой id или None."""
     client = get_client(uid)
-    ids = []
-    for v in values:
-        try:
-            v2 = str(v).strip()
-            if v2.lstrip("-").isdigit():
-                ids.append(int(v2))
-                continue
-            ent = await client.get_entity(v2)
-            ids.append(ent.id)
-        except Exception:
-            pass
-    return ids
+    try:
+        v = str(value).strip()
+        if v.lstrip("-").isdigit():
+            return int(v)
+        ent = await client.get_entity(v)
+        return ent.id
+    except Exception:
+        return None
 
 
-async def broadcast(uid, text, excluded_values, count, delay, chat_delay, progress_cb, done_cb):
+async def broadcast(uid, text, excluded_values, excluded_ids_pre, per_chat, default_count, delay, chat_delay, progress_cb, done_cb):
     client = get_client(uid)
     if not await client.is_user_authorized():
         await done_cb(0, 0, "аккаунт не подключён")
         return
 
-    excluded_ids = set(await resolve_excluded(uid, excluded_values))
+    # собираем все id исключений: сначала те, что уже сохранены, потом резолвим строки
+    excluded_ids = set(excluded_ids_pre or [])
+    for v in excluded_values:
+        rid = await resolve_single(uid, v)
+        if rid:
+            excluded_ids.add(rid)
+
+    # точечные лимиты -> id
+    per_chat_ids = {}
+    for ref, cnt in (per_chat or {}).items():
+        rid = await resolve_single(uid, ref)
+        if rid:
+            per_chat_ids[rid] = int(cnt)
+
     total_sent = 0
     total_failed = 0
 
@@ -83,8 +93,9 @@ async def broadcast(uid, text, excluded_values, count, delay, chat_delay, progre
         dialogs.append(dialog)
 
     for dialog in dialogs:
+        cnt = per_chat_ids.get(dialog.id, default_count)
         sent_here = 0
-        for i in range(count):
+        for _ in range(cnt):
             try:
                 await client.send_message(dialog.id, text)
                 total_sent += 1
@@ -92,9 +103,9 @@ async def broadcast(uid, text, excluded_values, count, delay, chat_delay, progre
                 await asyncio.sleep(delay)
             except Exception as e:
                 total_failed += 1
-                await progress_cb(f"❌ {dialog.name}: {e}", False)
+                await progress_cb(f"🔴 {dialog.name}: {e}", False)
                 break
-        await progress_cb(f"✅ {dialog.name}: {sent_here}/{count}", True)
+        await progress_cb(f"🟢 {dialog.name}: {sent_here}/{cnt}", True)
         await asyncio.sleep(chat_delay)
 
     await done_cb(total_sent, total_failed, None)
