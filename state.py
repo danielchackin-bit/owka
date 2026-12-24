@@ -20,6 +20,7 @@ DEFAULT = {
     "priority_count": 0,
     "confirmed": False,
     "running": False,
+    "stop_flag": False,      # флаг остановки рассылки
 }
 
 
