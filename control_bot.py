@@ -84,7 +84,7 @@ async def priority_menu(cb: CallbackQuery):
     cur = f"{st['priority_chat']} → {st['priority_count']}" if st.get("priority_chat") else "—"
     await cb.message.edit_text(
         f"🔥 <b>Приоритетный чат</b>\n\nСейчас: <code>{cur}</code>\n\n"
-        f"В этот чат сообщения пойдут <b>первыми и без пауз</b>. Остальные чаты — после.",
+        f"Сообщения в него пойдут первыми и <b>без пауз</b>. Остальные чаты — потом.",
         reply_markup=kb,
         parse_mode="HTML",
     )
@@ -369,7 +369,6 @@ async def handle_text(m: Message):
     elif mode == "exclude":
         st = state.load(m.from_user.id)
         v = m.text.strip()
-        rid = None
         if v not in st["excluded"]:
             st["excluded"].append(v)
             rid = await userbot.resolve_single(m.from_user.id, v)
@@ -377,9 +376,13 @@ async def handle_text(m: Message):
                 st.setdefault("excluded_ids", []).append(rid)
             state.save(m.from_user.id, st)
         user_mode[m.from_user.id] = None
-        resolved = f"✅ id {rid}" if rid else "⚠️ будет резолв при запуске"
+        rid = await userbot.resolve_single(m.from_user.id, v)
+        if rid:
+            note = f"✅ id найден: <code>{rid}</code>"
+        else:
+            note = "⚠️ id не найден сейчас — будет сверка по @username/названию при запуске"
         await m.answer(
-            f"✅ В исключения: <code>{v}</code> ({resolved})\n\n" + panel_text(st),
+            f"🚫 В исключения: <code>{v}</code>\n{note}\n\n" + panel_text(st),
             reply_markup=main_kb(),
             parse_mode="HTML",
         )
