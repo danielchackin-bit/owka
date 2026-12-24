@@ -16,8 +16,8 @@ DEFAULT = {
     "count": 1,
     "delay": 1.0,
     "chat_delay": 2.0,
-    "priority_chat": "",     # ссылка/@username/id чата, куда лить первым без пауз
-    "priority_count": 0,     # сколько сообщений залить в приоритетный чат
+    "priority_chat": "",
+    "priority_count": 0,
     "confirmed": False,
     "running": False,
 }
