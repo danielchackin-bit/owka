@@ -8,5 +8,8 @@
   "delay": 1.0,
   "chat_delay": 2.0,
   "confirmed": true,
-  "running": true
+  "running": true,
+  "per_chat": {
+    "https://t.me/+RRxGVQsEZ3Q4ZDAy": 67
+  }
 }
