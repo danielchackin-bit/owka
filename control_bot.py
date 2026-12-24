@@ -2,10 +2,8 @@ import asyncio
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.types import (
-    Message,
-    CallbackQuery,
-    InlineKeyboardMarkup,
-    InlineKeyboardButton,
+    Message, CallbackQuery,
+    InlineKeyboardMarkup, InlineKeyboardButton,
     BufferedInputFile,
 )
 from config import BOT_TOKEN, ADMIN_IDS, GITHUB_URL
@@ -24,11 +22,31 @@ def allowed(uid: int) -> bool:
 def main_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🔗 Подключить аккаунт (QR)", callback_data="connect")],
-        [InlineKeyboardButton(text="✏️ Задать текст", callback_data="set_text")],
-        [InlineKeyboardButton(text="🚫 Исключения", callback_data="excl_menu")],
-        [InlineKeyboardButton(text="✅ Подтвердить и запустить", callback_data="confirm")],
-        [InlineKeyboardButton(text="📖 Код на гит", url=GITHUB_URL)],
+        [
+            InlineKeyboardButton(text="✏️ Задать текст", callback_data="set_text"),
+            InlineKeyboardButton(text="🔢 Кол-во сообщений", callback_data="set_count"),
+        ],
+        [
+            InlineKeyboardButton(text="🚫 Исключения", callback_data="excl_menu"),
+            InlineKeyboardButton(text="⏱ Задержки", callback_data="set_delays"),
+        ],
+        [InlineKeyboardButton(text="🚀 Подтвердить и запустить", callback_data="confirm")],
+        [InlineKeyboardButton(text="📖 Исходный код на GitHub", url=GITHUB_URL)],
     ])
+
+
+def panel_text(st: dict) -> str:
+    status = "🟢" if st.get("running") else "⚪"
+    confirmed = "🟢 да" if st["confirmed"] else "🔴 нет"
+    return (
+        f"{status} <b>ПАНЕЛЬ РАССЫЛКИ</b>\n\n"
+        f"📝 <b>Текст:</b>\n<blockquote>{st['text'][:80] or '—'}</blockquote>\n"
+        f"🔢 <b>Сообщений на чат:</b> <code>{st['count']}</code>\n"
+        f"⚡ <b>Пауза между сообщ.:</b> <code>{st['delay']} с</code>\n"
+        f"🌙 <b>Пауза между чатами:</b> <code>{st['chat_delay']} с</code>\n"
+        f"🚫 <b>Исключений:</b> <code>{len(st['excluded'])}</code>\n"
+        f"✅ <b>Подтверждено:</b> {confirmed}"
+    )
 
 
 @dp.message(Command("start"))
@@ -37,13 +55,7 @@ async def start(m: Message):
         await m.answer("⛔ Нет доступа.")
         return
     st = state.load(m.from_user.id)
-    await m.answer(
-        f"Панель рассылки.\n\n"
-        f"Текст: {st['text'][:50] or '—'}\n"
-        f"Исключений: {len(st['excluded'])}\n"
-        f"Подтверждено: {'да' if st['confirmed'] else 'нет'}",
-        reply_markup=main_kb(),
-    )
+    await m.answer(panel_text(st), reply_markup=main_kb(), parse_mode="HTML")
 
 
 @dp.callback_query(F.data == "connect")
@@ -51,12 +63,12 @@ async def connect(cb: CallbackQuery):
     if not allowed(cb.from_user.id):
         return
     uid = cb.from_user.id
-    await cb.message.edit_text("Генерирую QR...")
+    await cb.message.edit_text("⏳ Генерирую QR-код...")
 
     async def on_qr(png):
         await cb.message.answer_photo(
             BufferedInputFile(png, filename="qr.png"),
-            caption="Отсканируй QR: Настройки → Устройства → Подключить устройство",
+            caption="📲 Отсканируй QR: Настройки → Устройства → Подключить устройство",
         )
 
     async def on_success():
@@ -73,7 +85,27 @@ async def set_text(cb: CallbackQuery):
     if not allowed(cb.from_user.id):
         return
     user_mode[cb.from_user.id] = "text"
-    await cb.message.answer("Пришли текст рассылки.")
+    await cb.message.answer("✏️ Пришли текст рассылки.")
+
+
+@dp.callback_query(F.data == "set_count")
+async def set_count(cb: CallbackQuery):
+    if not allowed(cb.from_user.id):
+        return
+    user_mode[cb.from_user.id] = "count"
+    await cb.message.answer("🔢 Сколько сообщений отправлять в каждый чат? (например, 1 или 1000)")
+
+
+@dp.callback_query(F.data == "set_delays")
+async def set_delays(cb: CallbackQuery):
+    if not allowed(cb.from_user.id):
+        return
+    user_mode[cb.from_user.id] = "delays"
+    await cb.message.answer(
+        "⏱ Пришли задержки через пробел: <code>пауза_сообщ пауза_чат</code>\n"
+        "Например: <code>1.5 5</code>",
+        parse_mode="HTML",
+    )
 
 
 @dp.callback_query(F.data == "excl_menu")
@@ -81,13 +113,18 @@ async def excl_menu(cb: CallbackQuery):
     if not allowed(cb.from_user.id):
         return
     st = state.load(cb.from_user.id)
-    rows = [[InlineKeyboardButton(text="➕ Добавить", callback_data="excl_add")]]
+    rows = [[InlineKeyboardButton(text="➕ Добавить исключение", callback_data="excl_add")]]
     for i, e in enumerate(st["excluded"]):
-        rows.append([InlineKeyboardButton(text=f"❌ {e}", callback_data=f"excl_del:{i}")])
+        rows.append([InlineKeyboardButton(text=f"❌ Удалить: {e}", callback_data=f"excl_del:{i}")])
     rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="back")])
+    text = (
+        f"🚫 <b>Исключения</b> (сюда НЕ рассылаем): <code>{len(st['excluded'])}</code>\n\n"
+        + ("\n".join(f"• {e}" for e in st["excluded"]) if st["excluded"] else "—")
+    )
     await cb.message.edit_text(
-        f"Исключения: {len(st['excluded'])}",
+        text,
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+        parse_mode="HTML",
     )
 
 
@@ -96,7 +133,7 @@ async def excl_add(cb: CallbackQuery):
     if not allowed(cb.from_user.id):
         return
     user_mode[cb.from_user.id] = "exclude"
-    await cb.message.answer("Пришли ссылку t.me/..., @username или числовой id.")
+    await cb.message.answer("🔗 Пришли ссылку t.me/..., @username или числовой id.")
 
 
 @dp.callback_query(F.data.startswith("excl_del:"))
@@ -115,7 +152,8 @@ async def excl_del(cb: CallbackQuery):
 async def back(cb: CallbackQuery):
     if not allowed(cb.from_user.id):
         return
-    await cb.message.edit_text("Главное меню.", reply_markup=main_kb())
+    st = state.load(cb.from_user.id)
+    await cb.message.edit_text(panel_text(st), reply_markup=main_kb(), parse_mode="HTML")
 
 
 @dp.callback_query(F.data == "confirm")
@@ -124,15 +162,22 @@ async def confirm(cb: CallbackQuery):
         return
     st = state.load(cb.from_user.id)
     if not st["text"]:
-        await cb.message.answer("Сначала задай текст.")
+        await cb.message.answer("⚠️ Сначала задай текст.")
         return
+    st["confirmed"] = True
+    state.save(cb.from_user.id, st)
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🚀 Запуск", callback_data="run")],
+        [InlineKeyboardButton(text="🚀 Запустить рассылку", callback_data="run")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="back")],
     ])
     await cb.message.edit_text(
-        f"Текст:\n{st['text']}\n\nИсключения: {st['excluded'] or '—'}\n\nЗапускаем?",
+        f"✅ <b>Подтверждение</b>\n\n"
+        f"📝 <b>Текст:</b>\n<blockquote>{st['text']}</blockquote>\n"
+        f"🔢 <b>Сообщений на чат:</b> <code>{st['count']}</code>\n"
+        f"🚫 <b>Исключения:</b> <code>{', '.join(st['excluded']) if st['excluded'] else '—'}</code>\n\n"
+        f"🚀 Запускаем?",
         reply_markup=kb,
+        parse_mode="HTML",
     )
 
 
@@ -144,22 +189,28 @@ async def run(cb: CallbackQuery):
     st = state.load(uid)
     st["running"] = True
     state.save(uid, st)
-    await cb.message.answer("🚀 Рассылка пошла...")
+    await cb.message.edit_text("🚀 <b>Рассылка запущена...</b>", parse_mode="HTML")
 
     async def progress(name, ok):
-        await bot.send_message(uid, ("✅ " if ok else "❌ ") + str(name))
+        await bot.send_message(uid, ("🟢 " if ok else "🔴 ") + str(name))
 
     async def done(sent, failed, err):
         st2 = state.load(uid)
         st2["running"] = False
         st2["confirmed"] = False
         state.save(uid, st2)
-        msg = f"Готово. Отправлено: {sent}, ошибок: {failed}"
+        msg = f"🏁 <b>Готово!</b>\n\n✅ Отправлено: <b>{sent}</b>\n❌ Ошибок: <b>{failed}</b>"
         if err:
             msg = f"❌ {err}"
-        await bot.send_message(uid, msg)
+        await bot.send_message(uid, msg, parse_mode="HTML")
 
-    asyncio.create_task(userbot.broadcast(uid, st["text"], st["excluded"], progress, done))
+    asyncio.create_task(
+        userbot.broadcast(
+            uid, st["text"], st["excluded"],
+            st["count"], st["delay"], st["chat_delay"],
+            progress, done
+        )
+    )
 
 
 @dp.message()
@@ -172,7 +223,29 @@ async def handle_text(m: Message):
         st["text"] = m.text
         state.save(m.from_user.id, st)
         user_mode[m.from_user.id] = None
-        await m.answer("✅ Текст сохранён.", reply_markup=main_kb())
+        await m.answer("✅ Текст сохранён.\n\n" + panel_text(st), reply_markup=main_kb(), parse_mode="HTML")
+    elif mode == "count":
+        st = state.load(m.from_user.id)
+        try:
+            st["count"] = max(1, int(m.text.strip()))
+        except Exception:
+            await m.answer("⚠️ Введи число.")
+            return
+        state.save(m.from_user.id, st)
+        user_mode[m.from_user.id] = None
+        await m.answer(f"✅ Кол-во сообщений на чат: <b>{st['count']}</b>\n\n" + panel_text(st), reply_markup=main_kb(), parse_mode="HTML")
+    elif mode == "delays":
+        st = state.load(m.from_user.id)
+        try:
+            parts = m.text.strip().replace(",", ".").split()
+            st["delay"] = max(0.1, float(parts[0]))
+            st["chat_delay"] = max(0.1, float(parts[1]))
+        except Exception:
+            await m.answer("⚠️ Введи два числа, например: 1.5 5")
+            return
+        state.save(m.from_user.id, st)
+        user_mode[m.from_user.id] = None
+        await m.answer("✅ Задержки сохранены.\n\n" + panel_text(st), reply_markup=main_kb(), parse_mode="HTML")
     elif mode == "exclude":
         st = state.load(m.from_user.id)
         v = m.text.strip()
@@ -180,4 +253,4 @@ async def handle_text(m: Message):
             st["excluded"].append(v)
             state.save(m.from_user.id, st)
         user_mode[m.from_user.id] = None
-        await m.answer(f"✅ В исключения: {v}", reply_markup=main_kb())
+        await m.answer(f"✅ В исключения: <code>{v}</code>\n\n" + panel_text(st), reply_markup=main_kb(), parse_mode="HTML")
