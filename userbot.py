@@ -4,6 +4,7 @@ import qrcode
 from io import BytesIO
 from telethon import TelegramClient
 from telethon.sessions import StringSession
+from telethon.errors import FloodWaitError
 from config import API_ID, API_HASH, USERS_DIR
 
 _clients = {}
@@ -55,16 +56,13 @@ async def qr_login_flow(uid, on_qr_bytes, on_success, on_error):
 async def resolve_single(uid: int, value: str):
     client = await get_client(uid)
     v = str(value).strip()
-    # 1) числовой id
     if v.lstrip("-").isdigit():
         return int(v)
-    # 2) убираем t.me/ и https://t.me/
     cleaned = v
     for prefix in ("https://t.me/", "http://t.me/", "t.me/"):
         if cleaned.startswith(prefix):
             cleaned = cleaned[len(prefix):]
     cleaned = cleaned.split("?")[0].split("/")[0].lstrip("@")
-    # 3) пробуем entity
     for attempt in (v, cleaned, "@" + cleaned):
         try:
             ent = await client.get_entity(attempt)
@@ -74,21 +72,44 @@ async def resolve_single(uid: int, value: str):
     return None
 
 
+async def _safe_send(client, chat_id, text, progress_cb):
+    while True:
+        try:
+            await client.send_message(chat_id, text)
+            return True, None
+        except FloodWaitError as e:
+            wait = int(getattr(e, "seconds", 60)) + 2
+            await progress_cb(f"⏳ FloodWait: ждём {wait} сек...", False)
+            await asyncio.sleep(wait)
+        except Exception as e:
+            return False, str(e)
+
+
 async def broadcast(uid, text, excluded_values, excluded_ids_pre, per_chat,
                     default_count, delay, chat_delay,
                     priority_chat, priority_count,
-                    progress_cb, done_cb):
+                    progress_cb, done_cb,
+                    stop_check=None):
+    """
+    stop_check: async-функция, возвращающая True, если надо остановить рассылку.
+    """
     client = await get_client(uid)
     if not await client.is_user_authorized():
         await done_cb(0, 0, "аккаунт не подключён")
         return
 
-    # ---- собираем исключения: и id, и строки для сверки по имени/юзернейму ----
+    async def should_stop():
+        if stop_check is None:
+            return False
+        try:
+            return await stop_check()
+        except Exception:
+            return False
+
     excluded_ids = set(excluded_ids_pre or [])
     excluded_strings = []
     for v in excluded_values:
-        v_s = str(v).strip().lower()
-        excluded_strings.append(v_s)
+        excluded_strings.append(str(v).strip().lower())
         rid = await resolve_single(uid, v)
         if rid:
             excluded_ids.add(rid)
@@ -98,7 +119,6 @@ async def broadcast(uid, text, excluded_values, excluded_ids_pre, per_chat,
     def is_excluded(dialog) -> bool:
         if dialog.id in excluded_ids:
             return True
-        # сверка по username / названию
         try:
             ent = dialog.entity
             uname = (getattr(ent, "username", "") or "").lower()
@@ -121,27 +141,31 @@ async def broadcast(uid, text, excluded_values, excluded_ids_pre, per_chat,
     total_sent = 0
     total_failed = 0
 
-    # ---- 1. ПРИОРИТЕТНЫЙ ЧАТ (без пауз) ----
+    # 1) ПРИОРИТЕТНЫЙ ЧАТ
     priority_id = None
     if priority_chat and int(priority_count) > 0:
         priority_id = await resolve_single(uid, priority_chat)
         if priority_id:
-            await progress_cb(f"🔥 Приоритет: {priority_chat} → {priority_count} сообщений без пауз", True)
+            await progress_cb(f"🔥 Приоритет: {priority_chat} → {priority_count} сообщений", True)
             sent_here = 0
             for _ in range(int(priority_count)):
-                try:
-                    await client.send_message(priority_id, text)
-                    total_sent += 1
-                    sent_here += 1
-                except Exception as e:
+                if await should_stop():
+                    await progress_cb("🛑 Остановлено пользователем", False)
+                    await done_cb(total_sent, total_failed, "остановлено")
+                    return
+                ok, err = await _safe_send(client, priority_id, text, progress_cb)
+                if not ok:
                     total_failed += 1
-                    await progress_cb(f"🔴 Приоритет: {e}", False)
+                    await progress_cb(f"🔴 Приоритет: {err}", False)
                     break
+                total_sent += 1
+                sent_here += 1
+                await asyncio.sleep(delay)
             await progress_cb(f"🟢 Приоритет готов: {sent_here}/{priority_count}", True)
         else:
             await progress_cb(f"⚠️ Не удалось найти приоритетный чат: {priority_chat}", False)
 
-    # ---- 2. ОСТАЛЬНЫЕ ЧАТЫ ----
+    # 2) ОСТАЛЬНЫЕ
     dialogs = []
     async for dialog in client.iter_dialogs():
         if is_excluded(dialog):
@@ -155,18 +179,25 @@ async def broadcast(uid, text, excluded_values, excluded_ids_pre, per_chat,
     await progress_cb(f"📋 Чатов к рассылке: {len(dialogs)}", True)
 
     for dialog in dialogs:
+        if await should_stop():
+            await progress_cb("🛑 Остановлено пользователем", False)
+            await done_cb(total_sent, total_failed, "остановлено")
+            return
         cnt = per_chat_ids.get(dialog.id, default_count)
         sent_here = 0
         for _ in range(int(cnt)):
-            try:
-                await client.send_message(dialog.id, text)
-                total_sent += 1
-                sent_here += 1
-                await asyncio.sleep(delay)
-            except Exception as e:
+            if await should_stop():
+                await progress_cb("🛑 Остановлено пользователем", False)
+                await done_cb(total_sent, total_failed, "остановлено")
+                return
+            ok, err = await _safe_send(client, dialog.id, text, progress_cb)
+            if not ok:
                 total_failed += 1
-                await progress_cb(f"🔴 {dialog.name}: {e}", False)
+                await progress_cb(f"🔴 {dialog.name}: {err}", False)
                 break
+            total_sent += 1
+            sent_here += 1
+            await asyncio.sleep(delay)
         await progress_cb(f"🟢 {dialog.name}: {sent_here}/{cnt}", True)
         await asyncio.sleep(chat_delay)
 
