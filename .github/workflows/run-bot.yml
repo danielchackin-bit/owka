@@ -1,0 +1,25 @@
+name: Run TG Bot
+
+on:
+  schedule:
+    # каждые 6 часов (UTC). GitHub может задержать запуск.
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350   # максимум ~5ч50м (лимит 6ч)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - run: pip install -r requirements.txt
+
+      - name: Run bot
+        env:
+          TG_SESSION: ${{ secrets.TG_SESSION }}
+        run: python main.py
