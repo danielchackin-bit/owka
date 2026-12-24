@@ -32,7 +32,10 @@ def main_kb() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="🎯 Точечные лимиты", callback_data="perchat_menu"),
             InlineKeyboardButton(text="🚫 Исключения", callback_data="excl_menu"),
         ],
-        [InlineKeyboardButton(text="⏱ Задержки", callback_data="set_delays")],
+        [
+            InlineKeyboardButton(text="🔥 Приоритетный чат", callback_data="priority_menu"),
+            InlineKeyboardButton(text="⏱ Задержки", callback_data="set_delays"),
+        ],
         [InlineKeyboardButton(text="🚀 Подтвердить и запустить", callback_data="confirm")],
         [InlineKeyboardButton(text="📖 Исходный код", url=GITHUB_URL)],
     ])
@@ -42,9 +45,11 @@ def panel_text(st: dict) -> str:
     status = "🟢" if st.get("running") else "⚪"
     confirmed = "🟢 да" if st["confirmed"] else "🔴 нет"
     perchat = len(st.get("per_chat", {}))
+    pr = f"{st['priority_chat']} → {st['priority_count']}" if st.get("priority_chat") else "—"
     return (
         f"{status} <b>ПАНЕЛЬ РАССЫЛКИ</b>\n\n"
         f"📝 <b>Текст:</b>\n<blockquote>{st['text'][:80] or '—'}</blockquote>\n"
+        f"🔥 <b>Приоритетный чат:</b> <code>{pr}</code>\n"
         f"🔢 <b>Общее кол-во на чат:</b> <code>{st['count']}</code>\n"
         f"🎯 <b>Точечных лимитов:</b> <code>{perchat}</code>\n"
         f"⚡ <b>Пауза между сообщ.:</b> <code>{st['delay']} с</code>\n"
@@ -61,9 +66,51 @@ async def start(m: Message):
         await m.answer("⛔ Нет доступа.")
         return
     st = state.load(m.from_user.id)
-    await m.answer("⏳ Загрузка панели...", parse_mode="HTML")
+    msg = await m.answer("⏳ Загрузка...")
     await asyncio.sleep(0.4)
-    await m.answer(panel_text(st), reply_markup=main_kb(), parse_mode="HTML")
+    await msg.edit_text(panel_text(st), reply_markup=main_kb(), parse_mode="HTML")
+
+
+@dp.callback_query(F.data == "priority_menu")
+async def priority_menu(cb: CallbackQuery):
+    if not allowed(cb.from_user.id):
+        return
+    st = state.load(cb.from_user.id)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✏️ Задать приоритетный чат и лимит", callback_data="priority_set")],
+        [InlineKeyboardButton(text="🗑 Очистить приоритет", callback_data="priority_clear")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="back")],
+    ])
+    cur = f"{st['priority_chat']} → {st['priority_count']}" if st.get("priority_chat") else "—"
+    await cb.message.edit_text(
+        f"🔥 <b>Приоритетный чат</b>\n\nСейчас: <code>{cur}</code>\n\n"
+        f"В этот чат сообщения пойдут <b>первыми и без пауз</b>. Остальные чаты — после.",
+        reply_markup=kb,
+        parse_mode="HTML",
+    )
+
+
+@dp.callback_query(F.data == "priority_set")
+async def priority_set(cb: CallbackQuery):
+    if not allowed(cb.from_user.id):
+        return
+    user_mode[cb.from_user.id] = "priority"
+    await cb.message.answer(
+        "🔥 Пришли: <code>ссылка или @username число</code>\nНапример: <code>t.me/chat 500</code>",
+        parse_mode="HTML",
+    )
+
+
+@dp.callback_query(F.data == "priority_clear")
+async def priority_clear(cb: CallbackQuery):
+    if not allowed(cb.from_user.id):
+        return
+    st = state.load(cb.from_user.id)
+    st["priority_chat"] = ""
+    st["priority_count"] = 0
+    state.save(cb.from_user.id, st)
+    await cb.answer("🗑 Приоритет очищен")
+    await priority_menu(cb)
 
 
 @dp.callback_query(F.data == "connect")
@@ -209,9 +256,11 @@ async def confirm(cb: CallbackQuery):
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="back")],
     ])
     perchat_lines = "\n".join(f"• <code>{k}</code> → <b>{v}</b>" for k, v in st.get("per_chat", {}).items()) or "—"
+    pr = f"{st['priority_chat']} → {st['priority_count']}" if st.get("priority_chat") else "—"
     await cb.message.edit_text(
         f"✅ <b>Подтверждение</b>\n\n"
         f"📝 <b>Текст:</b>\n<blockquote>{st['text']}</blockquote>\n"
+        f"🔥 <b>Приоритетный чат:</b> <code>{pr}</code>\n"
         f"🔢 <b>Общее кол-во:</b> <code>{st['count']}</code>\n"
         f"🎯 <b>Точечные лимиты:</b>\n{perchat_lines}\n"
         f"🚫 <b>Исключения:</b> <code>{', '.join(st['excluded']) if st['excluded'] else '—'}</code>\n\n"
@@ -244,14 +293,19 @@ async def run(cb: CallbackQuery):
             msg = f"❌ {err}"
         await bot.send_message(uid, msg, parse_mode="HTML")
 
-    asyncio.create_task(
-        userbot.broadcast(
-            uid, st["text"], st["excluded"], st.get("excluded_ids", []),
-            st.get("per_chat", {}), st["count"],
-            st["delay"], st["chat_delay"],
-            progress, done
-        )
-    )
+    async def runner():
+        try:
+            await userbot.broadcast(
+                uid, st["text"], st["excluded"], st.get("excluded_ids", []),
+                st.get("per_chat", {}), st["count"],
+                st["delay"], st["chat_delay"],
+                st.get("priority_chat", ""), int(st.get("priority_count", 0)),
+                progress, done
+            )
+        except Exception as e:
+            await done(0, 0, str(e))
+
+    asyncio.create_task(runner())
 
 
 @dp.message()
@@ -287,6 +341,19 @@ async def handle_text(m: Message):
         state.save(m.from_user.id, st)
         user_mode[m.from_user.id] = None
         await m.answer(f"✅ Лимит для <code>{ref}</code>: <b>{cnt}</b>\n\n" + panel_text(st), reply_markup=main_kb(), parse_mode="HTML")
+    elif mode == "priority":
+        st = state.load(m.from_user.id)
+        try:
+            ref, cnt = m.text.strip().rsplit(" ", 1)
+            cnt = int(cnt)
+        except Exception:
+            await m.answer("⚠️ Формат: <code>t.me/chat 500</code>", parse_mode="HTML")
+            return
+        st["priority_chat"] = ref
+        st["priority_count"] = cnt
+        state.save(m.from_user.id, st)
+        user_mode[m.from_user.id] = None
+        await m.answer(f"✅ Приоритет: <code>{ref}</code> → <b>{cnt}</b>\n\n" + panel_text(st), reply_markup=main_kb(), parse_mode="HTML")
     elif mode == "delays":
         st = state.load(m.from_user.id)
         try:
@@ -302,13 +369,17 @@ async def handle_text(m: Message):
     elif mode == "exclude":
         st = state.load(m.from_user.id)
         v = m.text.strip()
+        rid = None
         if v not in st["excluded"]:
             st["excluded"].append(v)
-            # сразу пытаемся резолвить в числовой id
             rid = await userbot.resolve_single(m.from_user.id, v)
             if rid and rid not in st.get("excluded_ids", []):
                 st.setdefault("excluded_ids", []).append(rid)
             state.save(m.from_user.id, st)
         user_mode[m.from_user.id] = None
-        resolved = "✅ id найден" if rid else "⚠️ id не найден сейчас, попробуем при запуске"
-        await m.answer(f"✅ В исключения: <code>{v}</code> ({resolved})\n\n" + panel_text(st), reply_markup=main_kb(), parse_mode="HTML")
+        resolved = f"✅ id {rid}" if rid else "⚠️ будет резолв при запуске"
+        await m.answer(
+            f"✅ В исключения: <code>{v}</code> ({resolved})\n\n" + panel_text(st),
+            reply_markup=main_kb(),
+            parse_mode="HTML",
+        )
