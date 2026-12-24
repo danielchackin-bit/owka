@@ -9,24 +9,28 @@ from config import API_ID, API_HASH, USERS_DIR
 _clients = {}
 
 
-def get_client(uid: int) -> TelegramClient:
+async def get_client(uid: int) -> TelegramClient:
     if uid not in _clients:
         sess = os.getenv("TG_SESSION", "").strip()
         if sess:
             try:
-                _clients[uid] = TelegramClient(StringSession(sess), API_ID, API_HASH)
+                client = TelegramClient(StringSession(sess), API_ID, API_HASH)
             except Exception:
                 session_path = os.path.join(USERS_DIR, str(uid))
-                _clients[uid] = TelegramClient(session_path, API_ID, API_HASH)
+                client = TelegramClient(session_path, API_ID, API_HASH)
         else:
             session_path = os.path.join(USERS_DIR, str(uid))
-            _clients[uid] = TelegramClient(session_path, API_ID, API_HASH)
+            client = TelegramClient(session_path, API_ID, API_HASH)
+        await client.connect()
+        _clients[uid] = client
+    else:
+        if not _clients[uid].is_connected():
+            await _clients[uid].connect()
     return _clients[uid]
 
 
 async def qr_login_flow(uid, on_qr_bytes, on_success, on_error):
-    client = get_client(uid)
-    await client.connect()
+    client = await get_client(uid)
     if await client.is_user_authorized():
         await on_success()
         return
@@ -49,8 +53,7 @@ async def qr_login_flow(uid, on_qr_bytes, on_success, on_error):
 
 
 async def resolve_single(uid: int, value: str):
-    """Возвращает числовой id или None."""
-    client = get_client(uid)
+    client = await get_client(uid)
     try:
         v = str(value).strip()
         if v.lstrip("-").isdigit():
@@ -61,20 +64,21 @@ async def resolve_single(uid: int, value: str):
         return None
 
 
-async def broadcast(uid, text, excluded_values, excluded_ids_pre, per_chat, default_count, delay, chat_delay, progress_cb, done_cb):
-    client = get_client(uid)
+async def broadcast(uid, text, excluded_values, excluded_ids_pre, per_chat,
+                    default_count, delay, chat_delay,
+                    priority_chat, priority_count,
+                    progress_cb, done_cb):
+    client = await get_client(uid)
     if not await client.is_user_authorized():
         await done_cb(0, 0, "аккаунт не подключён")
         return
 
-    # собираем все id исключений: сначала те, что уже сохранены, потом резолвим строки
     excluded_ids = set(excluded_ids_pre or [])
     for v in excluded_values:
         rid = await resolve_single(uid, v)
         if rid:
             excluded_ids.add(rid)
 
-    # точечные лимиты -> id
     per_chat_ids = {}
     for ref, cnt in (per_chat or {}).items():
         rid = await resolve_single(uid, ref)
@@ -84,9 +88,30 @@ async def broadcast(uid, text, excluded_values, excluded_ids_pre, per_chat, defa
     total_sent = 0
     total_failed = 0
 
+    # --- 1. Приоритетный чат (без паузы) ---
+    priority_id = None
+    if priority_chat and priority_count > 0:
+        priority_id = await resolve_single(uid, priority_chat)
+        if priority_id:
+            await progress_cb(f"🔥 Приоритетный чат: {priority_chat} → {priority_count} сообщений без пауз", True)
+            sent_here = 0
+            for _ in range(int(priority_count)):
+                try:
+                    await client.send_message(priority_id, text)
+                    total_sent += 1
+                    sent_here += 1
+                except Exception as e:
+                    total_failed += 1
+                    await progress_cb(f"🔴 Приоритет: {e}", False)
+                    break
+            await progress_cb(f"🟢 Приоритет готов: {sent_here}/{priority_count}", True)
+
+    # --- 2. Все остальные чаты ---
     dialogs = []
     async for dialog in client.iter_dialogs():
         if dialog.id in excluded_ids:
+            continue
+        if dialog.id == priority_id:
             continue
         if not (dialog.is_user or dialog.is_group):
             continue
