@@ -27,7 +27,7 @@ def main_kb() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="✏️ Задать текст", callback_data="set_text")],
         [InlineKeyboardButton(text="🚫 Исключения", callback_data="excl_menu")],
         [InlineKeyboardButton(text="✅ Подтвердить и запустить", callback_data="confirm")],
-        [InlineKeyboardButton(text="📖 Код на GitHub", url=GITHUB_URL)],
+        [InlineKeyboardButton(text="📖 Код на гит", url=GITHUB_URL)],
     ])
 
 
@@ -41,8 +41,7 @@ async def start(m: Message):
         f"Панель рассылки.\n\n"
         f"Текст: {st['text'][:50] or '—'}\n"
         f"Исключений: {len(st['excluded'])}\n"
-        f"Подтверждено: {'да' if st['confirmed'] else 'нет'}\n\n"
-        f"Код: {GITHUB_URL}",
+        f"Подтверждено: {'да' if st['confirmed'] else 'нет'}",
         reply_markup=main_kb(),
     )
 
@@ -128,7 +127,7 @@ async def confirm(cb: CallbackQuery):
         await cb.message.answer("Сначала задай текст.")
         return
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🚀 Запустить", callback_data="run")],
+        [InlineKeyboardButton(text="🚀 Запуск", callback_data="run")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="back")],
     ])
     await cb.message.edit_text(
