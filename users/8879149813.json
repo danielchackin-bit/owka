@@ -7,6 +7,6 @@
   "count": 10,
   "delay": 1.0,
   "chat_delay": 2.0,
-  "confirmed": false,
+  "confirmed": true,
   "running": false
 }
