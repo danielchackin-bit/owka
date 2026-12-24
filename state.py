@@ -9,13 +9,15 @@ GH_REPO = os.getenv("GH_REPO")
 GH_BRANCH = os.getenv("GH_BRANCH", "main")
 
 DEFAULT = {
-    "excluded": [],          # список как вводил юзер (строки)
-    "excluded_ids": [],      # числовые id, которые уже удалось распознать
-    "per_chat": {},          # {"t.me/chat": 1000}
+    "excluded": [],
+    "excluded_ids": [],
+    "per_chat": {},
     "text": "",
     "count": 1,
     "delay": 1.0,
     "chat_delay": 2.0,
+    "priority_chat": "",     # ссылка/@username/id чата, куда лить первым без пауз
+    "priority_count": 0,     # сколько сообщений залить в приоритетный чат
     "confirmed": False,
     "running": False,
 }
