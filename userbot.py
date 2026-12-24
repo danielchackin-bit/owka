@@ -1,5 +1,7 @@
 import os
 import asyncio
+import qrcode
+from io import BytesIO
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 from config import API_ID, API_HASH, USERS_DIR
@@ -20,6 +22,30 @@ def get_client(uid: int) -> TelegramClient:
             session_path = os.path.join(USERS_DIR, str(uid))
             _clients[uid] = TelegramClient(session_path, API_ID, API_HASH)
     return _clients[uid]
+
+
+async def qr_login_flow(uid, on_qr_bytes, on_success, on_error):
+    client = get_client(uid)
+    await client.connect()
+    if await client.is_user_authorized():
+        await on_success()
+        return
+
+    qr = await client.qr_login()
+    while True:
+        try:
+            img = qrcode.make(qr.url)
+            buf = BytesIO()
+            img.save(buf, format="PNG")
+            await on_qr_bytes(buf.getvalue())
+            await qr.wait(timeout=30)
+            await on_success()
+            return
+        except asyncio.TimeoutError:
+            await qr.recreate()
+        except Exception as e:
+            await on_error(str(e))
+            return
 
 
 async def resolve_excluded(uid: int, values: list) -> list:
