@@ -37,6 +37,7 @@ def main_kb() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="⏱ Задержки", callback_data="set_delays"),
         ],
         [InlineKeyboardButton(text="🚀 Подтвердить и запустить", callback_data="confirm")],
+        [InlineKeyboardButton(text="🛑 СТОП", callback_data="stop")],
         [InlineKeyboardButton(text="📖 Исходный код", url=GITHUB_URL)],
     ])
 
@@ -71,6 +72,18 @@ async def start(m: Message):
     await msg.edit_text(panel_text(st), reply_markup=main_kb(), parse_mode="HTML")
 
 
+@dp.callback_query(F.data == "stop")
+async def stop(cb: CallbackQuery):
+    if not allowed(cb.from_user.id):
+        return
+    st = state.load(cb.from_user.id)
+    st["stop_flag"] = True
+    st["running"] = False
+    state.save(cb.from_user.id, st)
+    await cb.answer("🛑 Остановка...")
+    await cb.message.answer("🛑 Команда стоп принята. Рассылка остановится после текущего сообщения.")
+
+
 @dp.callback_query(F.data == "priority_menu")
 async def priority_menu(cb: CallbackQuery):
     if not allowed(cb.from_user.id):
@@ -84,7 +97,7 @@ async def priority_menu(cb: CallbackQuery):
     cur = f"{st['priority_chat']} → {st['priority_count']}" if st.get("priority_chat") else "—"
     await cb.message.edit_text(
         f"🔥 <b>Приоритетный чат</b>\n\nСейчас: <code>{cur}</code>\n\n"
-        f"Сообщения в него пойдут первыми и <b>без пауз</b>. Остальные чаты — потом.",
+        f"Сообщения в него пойдут первыми. Остальные чаты — потом.",
         reply_markup=kb,
         parse_mode="HTML",
     )
@@ -277,6 +290,7 @@ async def run(cb: CallbackQuery):
     uid = cb.from_user.id
     st = state.load(uid)
     st["running"] = True
+    st["stop_flag"] = False
     state.save(uid, st)
     await cb.message.edit_text("🚀 <b>Рассылка запущена...</b>", parse_mode="HTML")
 
@@ -287,11 +301,16 @@ async def run(cb: CallbackQuery):
         st2 = state.load(uid)
         st2["running"] = False
         st2["confirmed"] = False
+        st2["stop_flag"] = False
         state.save(uid, st2)
         msg = f"🏁 <b>Готово!</b>\n\n✅ Отправлено: <b>{sent}</b>\n❌ Ошибок: <b>{failed}</b>"
         if err:
-            msg = f"❌ {err}"
+            msg = f"🛑 {err}"
         await bot.send_message(uid, msg, parse_mode="HTML")
+
+    async def stop_check():
+        s = state.load(uid)
+        return bool(s.get("stop_flag"))
 
     async def runner():
         try:
@@ -300,7 +319,8 @@ async def run(cb: CallbackQuery):
                 st.get("per_chat", {}), st["count"],
                 st["delay"], st["chat_delay"],
                 st.get("priority_chat", ""), int(st.get("priority_count", 0)),
-                progress, done
+                progress, done,
+                stop_check=stop_check
             )
         except Exception as e:
             await done(0, 0, str(e))
