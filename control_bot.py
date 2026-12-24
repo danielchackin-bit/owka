@@ -14,6 +14,8 @@ bot = Bot(BOT_TOKEN)
 dp = Dispatcher()
 user_mode = {}
 
+CREATOR = "@Arhederia"
+
 
 def allowed(uid: int) -> bool:
     return uid in ADMIN_IDS
@@ -24,28 +26,32 @@ def main_kb() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="🔗 Подключить аккаунт (QR)", callback_data="connect")],
         [
             InlineKeyboardButton(text="✏️ Задать текст", callback_data="set_text"),
-            InlineKeyboardButton(text="🔢 Кол-во сообщений", callback_data="set_count"),
+            InlineKeyboardButton(text="🔢 Общее кол-во", callback_data="set_count"),
         ],
         [
+            InlineKeyboardButton(text="🎯 Точечные лимиты", callback_data="perchat_menu"),
             InlineKeyboardButton(text="🚫 Исключения", callback_data="excl_menu"),
-            InlineKeyboardButton(text="⏱ Задержки", callback_data="set_delays"),
         ],
+        [InlineKeyboardButton(text="⏱ Задержки", callback_data="set_delays")],
         [InlineKeyboardButton(text="🚀 Подтвердить и запустить", callback_data="confirm")],
-        [InlineKeyboardButton(text="📖 Исходный код на GitHub", url=GITHUB_URL)],
+        [InlineKeyboardButton(text="📖 Исходный код", url=GITHUB_URL)],
     ])
 
 
 def panel_text(st: dict) -> str:
     status = "🟢" if st.get("running") else "⚪"
     confirmed = "🟢 да" if st["confirmed"] else "🔴 нет"
+    perchat = len(st.get("per_chat", {}))
     return (
         f"{status} <b>ПАНЕЛЬ РАССЫЛКИ</b>\n\n"
         f"📝 <b>Текст:</b>\n<blockquote>{st['text'][:80] or '—'}</blockquote>\n"
-        f"🔢 <b>Сообщений на чат:</b> <code>{st['count']}</code>\n"
+        f"🔢 <b>Общее кол-во на чат:</b> <code>{st['count']}</code>\n"
+        f"🎯 <b>Точечных лимитов:</b> <code>{perchat}</code>\n"
         f"⚡ <b>Пауза между сообщ.:</b> <code>{st['delay']} с</code>\n"
         f"🌙 <b>Пауза между чатами:</b> <code>{st['chat_delay']} с</code>\n"
         f"🚫 <b>Исключений:</b> <code>{len(st['excluded'])}</code>\n"
-        f"✅ <b>Подтверждено:</b> {confirmed}"
+        f"✅ <b>Подтверждено:</b> {confirmed}\n\n"
+        f"👑 <b>Создательница:</b> {CREATOR}"
     )
 
 
@@ -55,6 +61,8 @@ async def start(m: Message):
         await m.answer("⛔ Нет доступа.")
         return
     st = state.load(m.from_user.id)
+    await m.answer("⏳ Загрузка панели...", parse_mode="HTML")
+    await asyncio.sleep(0.4)
     await m.answer(panel_text(st), reply_markup=main_kb(), parse_mode="HTML")
 
 
@@ -93,7 +101,45 @@ async def set_count(cb: CallbackQuery):
     if not allowed(cb.from_user.id):
         return
     user_mode[cb.from_user.id] = "count"
-    await cb.message.answer("🔢 Сколько сообщений отправлять в каждый чат? (например, 1 или 1000)")
+    await cb.message.answer("🔢 Сколько сообщений отправлять в каждый чат по умолчанию?")
+
+
+@dp.callback_query(F.data == "perchat_menu")
+async def perchat_menu(cb: CallbackQuery):
+    if not allowed(cb.from_user.id):
+        return
+    st = state.load(cb.from_user.id)
+    rows = [[InlineKeyboardButton(text="➕ Добавить лимит", callback_data="perchat_add")]]
+    for i, (chat, cnt) in enumerate(st.get("per_chat", {}).items()):
+        rows.append([InlineKeyboardButton(text=f"❌ {chat} → {cnt}", callback_data=f"perchat_del:{i}")])
+    rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="back")])
+    text = (
+        f"🎯 <b>Точечные лимиты</b>\n\n"
+        + ("\n".join(f"• <code>{k}</code> → <b>{v}</b>" for k, v in st.get("per_chat", {}).items()) if st.get("per_chat") else "—")
+    )
+    await cb.message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="HTML")
+
+
+@dp.callback_query(F.data == "perchat_add")
+async def perchat_add(cb: CallbackQuery):
+    if not allowed(cb.from_user.id):
+        return
+    user_mode[cb.from_user.id] = "perchat"
+    await cb.message.answer("🎯 Пришли: <code>ссылка или @username число</code>\nНапример: <code>t.me/chat 1000</code>", parse_mode="HTML")
+
+
+@dp.callback_query(F.data.startswith("perchat_del:"))
+async def perchat_del(cb: CallbackQuery):
+    if not allowed(cb.from_user.id):
+        return
+    i = int(cb.data.split(":")[1])
+    st = state.load(cb.from_user.id)
+    items = list(st.get("per_chat", {}).items())
+    if 0 <= i < len(items):
+        k, _ = items[i]
+        st["per_chat"].pop(k, None)
+        state.save(cb.from_user.id, st)
+    await perchat_menu(cb)
 
 
 @dp.callback_query(F.data == "set_delays")
@@ -101,11 +147,7 @@ async def set_delays(cb: CallbackQuery):
     if not allowed(cb.from_user.id):
         return
     user_mode[cb.from_user.id] = "delays"
-    await cb.message.answer(
-        "⏱ Пришли задержки через пробел: <code>пауза_сообщ пауза_чат</code>\n"
-        "Например: <code>1.5 5</code>",
-        parse_mode="HTML",
-    )
+    await cb.message.answer("⏱ Пришли задержки через пробел: <code>пауза_сообщ пауза_чат</code>\nНапример: <code>1.5 5</code>", parse_mode="HTML")
 
 
 @dp.callback_query(F.data == "excl_menu")
@@ -121,11 +163,7 @@ async def excl_menu(cb: CallbackQuery):
         f"🚫 <b>Исключения</b> (сюда НЕ рассылаем): <code>{len(st['excluded'])}</code>\n\n"
         + ("\n".join(f"• {e}" for e in st["excluded"]) if st["excluded"] else "—")
     )
-    await cb.message.edit_text(
-        text,
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
-        parse_mode="HTML",
-    )
+    await cb.message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="HTML")
 
 
 @dp.callback_query(F.data == "excl_add")
@@ -170,10 +208,12 @@ async def confirm(cb: CallbackQuery):
         [InlineKeyboardButton(text="🚀 Запустить рассылку", callback_data="run")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="back")],
     ])
+    perchat_lines = "\n".join(f"• <code>{k}</code> → <b>{v}</b>" for k, v in st.get("per_chat", {}).items()) or "—"
     await cb.message.edit_text(
         f"✅ <b>Подтверждение</b>\n\n"
         f"📝 <b>Текст:</b>\n<blockquote>{st['text']}</blockquote>\n"
-        f"🔢 <b>Сообщений на чат:</b> <code>{st['count']}</code>\n"
+        f"🔢 <b>Общее кол-во:</b> <code>{st['count']}</code>\n"
+        f"🎯 <b>Точечные лимиты:</b>\n{perchat_lines}\n"
         f"🚫 <b>Исключения:</b> <code>{', '.join(st['excluded']) if st['excluded'] else '—'}</code>\n\n"
         f"🚀 Запускаем?",
         reply_markup=kb,
@@ -192,7 +232,7 @@ async def run(cb: CallbackQuery):
     await cb.message.edit_text("🚀 <b>Рассылка запущена...</b>", parse_mode="HTML")
 
     async def progress(name, ok):
-        await bot.send_message(uid, ("🟢 " if ok else "🔴 ") + str(name))
+        await bot.send_message(uid, name)
 
     async def done(sent, failed, err):
         st2 = state.load(uid)
@@ -206,8 +246,9 @@ async def run(cb: CallbackQuery):
 
     asyncio.create_task(
         userbot.broadcast(
-            uid, st["text"], st["excluded"],
-            st["count"], st["delay"], st["chat_delay"],
+            uid, st["text"], st["excluded"], st.get("excluded_ids", []),
+            st.get("per_chat", {}), st["count"],
+            st["delay"], st["chat_delay"],
             progress, done
         )
     )
@@ -233,7 +274,19 @@ async def handle_text(m: Message):
             return
         state.save(m.from_user.id, st)
         user_mode[m.from_user.id] = None
-        await m.answer(f"✅ Кол-во сообщений на чат: <b>{st['count']}</b>\n\n" + panel_text(st), reply_markup=main_kb(), parse_mode="HTML")
+        await m.answer(f"✅ Общее кол-во на чат: <b>{st['count']}</b>\n\n" + panel_text(st), reply_markup=main_kb(), parse_mode="HTML")
+    elif mode == "perchat":
+        st = state.load(m.from_user.id)
+        try:
+            ref, cnt = m.text.strip().rsplit(" ", 1)
+            cnt = int(cnt)
+        except Exception:
+            await m.answer("⚠️ Формат: <code>t.me/chat 1000</code>", parse_mode="HTML")
+            return
+        st.setdefault("per_chat", {})[ref] = cnt
+        state.save(m.from_user.id, st)
+        user_mode[m.from_user.id] = None
+        await m.answer(f"✅ Лимит для <code>{ref}</code>: <b>{cnt}</b>\n\n" + panel_text(st), reply_markup=main_kb(), parse_mode="HTML")
     elif mode == "delays":
         st = state.load(m.from_user.id)
         try:
@@ -251,6 +304,11 @@ async def handle_text(m: Message):
         v = m.text.strip()
         if v not in st["excluded"]:
             st["excluded"].append(v)
+            # сразу пытаемся резолвить в числовой id
+            rid = await userbot.resolve_single(m.from_user.id, v)
+            if rid and rid not in st.get("excluded_ids", []):
+                st.setdefault("excluded_ids", []).append(rid)
             state.save(m.from_user.id, st)
         user_mode[m.from_user.id] = None
-        await m.answer(f"✅ В исключения: <code>{v}</code>\n\n" + panel_text(st), reply_markup=main_kb(), parse_mode="HTML")
+        resolved = "✅ id найден" if rid else "⚠️ id не найден сейчас, попробуем при запуске"
+        await m.answer(f"✅ В исключения: <code>{v}</code> ({resolved})\n\n" + panel_text(st), reply_markup=main_kb(), parse_mode="HTML")
